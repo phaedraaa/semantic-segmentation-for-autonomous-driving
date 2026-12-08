@@ -45,6 +45,20 @@ All experiments use the official splits of the **BDD100K 10K subset** (7,000 tra
 
 ---
 
+## Repository Structure
+
+* `unet_train.py` – Training script for the custom U-Net (19-class semantic segmentation)
+* `deeplab_train.py` – Training script for DeepLabv3 (19-class semantic segmentation)
+* `bisenet_train.py` – Training script and architecture definition for the Hybrid BiSeNet (19-class semantic segmentation)
+* `train_area_all.py` – Training script for 3-class drivable area detection (U-Net, DeepLabv3, BiSeNet)
+* `lane_masks.py` – Preprocessing script to rasterize BDD100K `poly2d` JSON annotations into binary lane masks
+* `train_lanes_all.py` – Training script for binary lane detection with Dice loss (U-Net, DeepLabv3, BiSeNet)
+* `lane_detection.py` – Classical Canny edge detection + Probabilistic Hough Transform lane detection baseline
+* `evaluation.py` – Quantitative evaluation script (mIoU, Pixel Accuracy, Precision, Recall, F1-Score)
+* `benchmark.py` – Computational efficiency profiling (Parameters, GFLOPs, FPS)
+
+---
+
 ## Requirements
 
 * Python 3.x
