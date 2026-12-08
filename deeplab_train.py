@@ -15,40 +15,34 @@ import matplotlib.pyplot as plt
 # ---------------------------
 # PATHS
 # ---------------------------
-IMG_TRAIN_DIR = "/bdd100k_images_10k/10k/train"
-IMG_VAL_DIR   = "/bdd100k_images_10k/10k/val"
+IMG_TRAIN_DIR = "path/to/bdd100k/images/10k/train"
+IMG_VAL_DIR   = "path/to/bdd100k/images/10k/val"
 
-MASK_TRAIN_DIR = "/bdd100k_seg_maps/labels/train"
-MASK_VAL_DIR   = "/bdd100k_seg_maps/labels/val"
+MASK_TRAIN_DIR = "path/to/bdd100k/seg_maps/labels/train"
+MASK_VAL_DIR   = "path/to/bdd100k/seg_maps/labels/val"
 
 SAVE_DIR = "./results_deeplab"
 CHECKPOINT_DIR = "./models_deeplab"
-os.makedirs(SAVE_DIR, exist_ok=True)
-os.makedirs(CHECKPOINT_DIR, exist_ok=True)
 
 # ---------------------------
 # HYPERPARAMETERS
 # ---------------------------
-IMG_SIZE = (640, 320)   # (width, height) 
+IMG_SIZE = (640, 320)
 BATCH_SIZE = 2
-LR = 1e-3               # for SGD
-EPOCHS = 25
+LR = 1e-3  # for SGD
+EPOCHS = 20
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 SEED = 42
 IGNORE_LABEL = 255
 
-random.seed(SEED)
-np.random.seed(SEED)
-torch.manual_seed(SEED)
-
-print("Device:", DEVICE)
 
 # ---------------------------
 # LABEL MAP
 # ---------------------------
 def build_label_map(mask_dir, sample_limit=1000):
     files = sorted(glob.glob(os.path.join(mask_dir, "*.png")))
-    files = files[:sample_limit]
+    if sample_limit:
+        files = files[:sample_limit]
     uniq = set()
     print("Scanning masks for label IDs...")
     for p in tqdm(files):
@@ -64,9 +58,6 @@ def build_label_map(mask_dir, sample_limit=1000):
     print("Mapped classes:", id_to_idx)
     return id_to_idx, ids
 
-id_to_idx, classes_orig = build_label_map(MASK_TRAIN_DIR)
-NUM_CLASSES = len(classes_orig)
-print("NUM_CLASSES =", NUM_CLASSES)
 
 # ---------------------------
 # DATASET
@@ -125,11 +116,10 @@ class BDDSegDataset(Dataset):
 
         img = cv2.imread(img_p)
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-
         mask = cv2.imread(mask_p, cv2.IMREAD_UNCHANGED)
 
-        # crop bottom 65% 
-        h, w = img.shape[:2]
+        # Crop bottom 65% (remove top 35% sky/background)
+        h, _ = img.shape[:2]
         crop_start = int(h * 0.35)
         img = img[crop_start:]
         mask = mask[crop_start:]
@@ -140,12 +130,12 @@ class BDDSegDataset(Dataset):
 
         img = cv2.resize(img, self.img_size, interpolation=cv2.INTER_LINEAR)
         mask = cv2.resize(mask, self.img_size, interpolation=cv2.INTER_NEAREST)
-
         mask = self.remap_mask(mask)
 
         img_t = self.img_transform(img)
         mask_t = torch.from_numpy(mask.astype(np.int64))
         return img_t, mask_t
+
 
 # ---------------------------
 # METRICS
@@ -164,14 +154,16 @@ def per_class_iou(pred, target, n_classes, ignore_index=255):
             ious.append(inter / union)
     return ious
 
+
 # ---------------------------
 # MODEL: DeepLabV3
 # ---------------------------
 def create_deeplab_model(num_classes):
-    model = segm.deeplabv3_resnet50(pretrained=True, progress=True)
+    model = segm.deeplabv3_resnet50(weights="DEFAULT", progress=True)
     in_ch = model.classifier[-1].in_channels
     model.classifier[-1] = nn.Conv2d(in_ch, num_classes, kernel_size=1)
     return model
+
 
 # ---------------------------
 # TRAIN & VAL LOOPS
@@ -183,7 +175,7 @@ def train_one_epoch(model, loader, optimizer):
         imgs, masks = imgs.to(DEVICE), masks.to(DEVICE)
 
         optimizer.zero_grad()
-        out = model(imgs)["out"]   # DeepLab output
+        out = model(imgs)["out"]
         loss = F.cross_entropy(out, masks, ignore_index=IGNORE_LABEL)
         loss.backward()
         optimizer.step()
@@ -192,11 +184,12 @@ def train_one_epoch(model, loader, optimizer):
 
     return total / len(loader.dataset)
 
-def validate(model, loader):
+
+def validate(model, loader, num_classes):
     model.eval()
     total = 0.0
-    iou_sum = np.zeros(NUM_CLASSES)
-    iou_count = np.zeros(NUM_CLASSES)
+    iou_sum = np.zeros(num_classes)
+    iou_count = np.zeros(num_classes)
 
     with torch.no_grad():
         for imgs, masks in tqdm(loader, desc="Val"):
@@ -208,7 +201,7 @@ def validate(model, loader):
             preds = out.argmax(1).cpu().numpy()
             masks_np = masks.cpu().numpy()
             for p, t in zip(preds, masks_np):
-                ious = per_class_iou(p, t, NUM_CLASSES, ignore_index=IGNORE_LABEL)
+                ious = per_class_iou(p, t, num_classes, ignore_index=IGNORE_LABEL)
                 for i, v in enumerate(ious):
                     if not np.isnan(v):
                         iou_sum[i] += v
@@ -218,13 +211,15 @@ def validate(model, loader):
     mean_iou = np.nanmean(mean_iou_per_class)
     return total / len(loader.dataset), mean_iou
 
+
 # ---------------------------
 # SAMPLE VISUALIZATION
 # ---------------------------
-def save_sample_predictions(model, dataset, epoch, n=3):
+def save_sample_predictions(model, dataset, epoch, num_classes, n=3):
     model.eval()
     os.makedirs(SAVE_DIR, exist_ok=True)
-    colors = np.random.randint(0, 255, size=(NUM_CLASSES, 3), dtype=np.uint8)
+    rng = np.random.default_rng(1234)
+    colors = rng.integers(0, 255, size=(num_classes, 3), dtype=np.uint8)
 
     with torch.no_grad():
         for i in range(n):
@@ -234,39 +229,51 @@ def save_sample_predictions(model, dataset, epoch, n=3):
             pred = out.argmax(1)[0].cpu().numpy()
             mask_np = mask_t.numpy()
 
-            # unnormalize image
             img = img_t.cpu().numpy().transpose(1, 2, 0)
             mean = np.array([0.485, 0.456, 0.406])
             std  = np.array([0.229, 0.224, 0.225])
-            img = img * std + mean
-            img = np.clip(img, 0, 1)
+            img = np.clip(img * std + mean, 0, 1)
 
             mask_color = np.zeros((*mask_np.shape, 3), dtype=np.uint8)
             pred_color = np.zeros_like(mask_color)
-            for c in range(NUM_CLASSES):
+            for c in range(num_classes):
                 mask_color[mask_np == c] = colors[c]
                 pred_color[pred == c] = colors[c]
 
-            fig = plt.figure(figsize=(12,4))
-            plt.subplot(1,3,1); plt.title("Image"); plt.imshow(img); plt.axis("off")
-            plt.subplot(1,3,2); plt.title("GT");    plt.imshow(mask_color); plt.axis("off")
-            plt.subplot(1,3,3); plt.title("Pred");  plt.imshow(pred_color); plt.axis("off")
+            fig = plt.figure(figsize=(12, 4))
+            plt.subplot(1, 3, 1); plt.title("Image"); plt.imshow(img); plt.axis("off")
+            plt.subplot(1, 3, 2); plt.title("GT");    plt.imshow(mask_color); plt.axis("off")
+            plt.subplot(1, 3, 3); plt.title("Pred");  plt.imshow(pred_color); plt.axis("off")
             plt.tight_layout()
             out_path = os.path.join(SAVE_DIR, f"epoch{epoch}_sample{i}.png")
             fig.savefig(out_path)
             plt.close(fig)
 
+
 # ---------------------------
 # MAIN
 # ---------------------------
 def main():
+    os.makedirs(SAVE_DIR, exist_ok=True)
+    os.makedirs(CHECKPOINT_DIR, exist_ok=True)
+
+    random.seed(SEED)
+    np.random.seed(SEED)
+    torch.manual_seed(SEED)
+
+    print("Device:", DEVICE)
+
+    id_to_idx, classes_orig = build_label_map(MASK_TRAIN_DIR)
+    num_classes = len(classes_orig)
+    print("NUM_CLASSES =", num_classes)
+
     train_ds = BDDSegDataset(IMG_TRAIN_DIR, MASK_TRAIN_DIR, id_to_idx, img_size=IMG_SIZE, augment=True)
     val_ds   = BDDSegDataset(IMG_VAL_DIR, MASK_VAL_DIR, id_to_idx, img_size=IMG_SIZE, augment=False)
 
     train_loader = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True, num_workers=4)
     val_loader   = DataLoader(val_ds, batch_size=BATCH_SIZE, shuffle=False, num_workers=4)
 
-    model = create_deeplab_model(NUM_CLASSES).to(DEVICE)
+    model = create_deeplab_model(num_classes).to(DEVICE)
 
     optimizer = torch.optim.SGD(
         model.parameters(),
@@ -287,7 +294,7 @@ def main():
     for epoch in range(1, EPOCHS + 1):
         print(f"\nEpoch {epoch}/{EPOCHS}")
         train_loss = train_one_epoch(model, train_loader, optimizer)
-        val_loss, val_iou = validate(model, val_loader)
+        val_loss, val_iou = validate(model, val_loader, num_classes)
 
         print(f"Train loss: {train_loss:.4f}")
         print(f"Val loss:   {val_loss:.4f}")
@@ -296,15 +303,13 @@ def main():
 
         scheduler.step(val_loss)
 
-        # save checkpoint
         torch.save(model.state_dict(), os.path.join(CHECKPOINT_DIR, f"deeplab_epoch{epoch}.pth"))
         if val_iou > best_iou:
             best_iou = val_iou
             torch.save(model.state_dict(), os.path.join(CHECKPOINT_DIR, "deeplab_best.pth"))
             print("==> New best model saved")
 
-        # save sample preds
-        save_sample_predictions(model, val_ds, epoch, n=2)
+        save_sample_predictions(model, val_ds, epoch, num_classes, n=2)
 
     print("\nTraining finished. Best mIoU:", best_iou)
 
